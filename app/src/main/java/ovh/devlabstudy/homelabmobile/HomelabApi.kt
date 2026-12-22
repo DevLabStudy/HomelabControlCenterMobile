@@ -1,11 +1,15 @@
 package ovh.devlabstudy.homelabmobile
 
 import android.annotation.SuppressLint
+import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSession
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.Dispatchers
@@ -16,16 +20,20 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.util.concurrent.TimeUnit
 
 class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
     suspend fun pair(payload: PairingPayload, deviceName: String): Session =
         withContext(Dispatchers.IO) {
             payload.validate()
             val response = request(
-                client = pinnedClient(payload.fingerprint),
+                client = pinnedClient(
+                    payload.fingerprint,
+                    retryOnConnectionFailure = false
+                ),
                 request = Request.Builder()
                     .url("https://${payload.host}:${payload.port}/api/v1/pair")
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json; charset=utf-8")
                     .post(
                         json.encodeToString(PairingRequest(payload.token, deviceName))
                             .toRequestBody(jsonMediaType)
@@ -68,26 +76,26 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
     private fun request(client: OkHttpClient, request: Request): String {
         client.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                val apiMessage = Regex("\"error\"\\s*:\\s*\"([^\"]+)\"")
-                    .find(body)
-                    ?.groupValues
-                    ?.getOrNull(1)
-                throw IllegalStateException(
-                    apiMessage ?: "Błąd API HTTP ${response.code}."
-                )
-            }
+            if (!response.isSuccessful) throw HomelabHttpException(response.code)
             return body
         }
     }
 
-    private fun pinnedClient(fingerprint: String): OkHttpClient {
+    private fun pinnedClient(
+        fingerprint: String,
+        retryOnConnectionFailure: Boolean = true
+    ): OkHttpClient {
         val trustManager = CertificateFingerprintTrustManager(fingerprint)
         val sslContext = SSLContext.getInstance("TLS").apply {
             init(null, arrayOf<TrustManager>(trustManager), SecureRandom())
         }
         return OkHttpClient.Builder()
             .sslSocketFactory(sslContext.socketFactory, trustManager)
+            .hostnameVerifier(PinnedCertificateHostnameVerifier(trustManager))
+            .retryOnConnectionFailure(retryOnConnectionFailure)
+            .followRedirects(retryOnConnectionFailure)
+            .followSslRedirects(retryOnConnectionFailure)
+            .callTimeout(20, TimeUnit.SECONDS)
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .writeTimeout(12, TimeUnit.SECONDS)
@@ -98,37 +106,52 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
     private class CertificateFingerprintTrustManager(
         fingerprint: String
     ) : X509TrustManager {
-        private val expected = fingerprint.replace(":", "").uppercase()
+        private val expected = decodeFingerprint(fingerprint)
 
-        override fun checkClientTrusted(chain: Array<out X509Certificate>, authType: String) =
-            Unit
+        override fun checkClientTrusted(chain: Array<out X509Certificate>, authType: String) {
+            throw CertificateException("Certyfikat klienta nie jest obsługiwany.")
+        }
 
         override fun checkServerTrusted(
             chain: Array<out X509Certificate>,
             authType: String
         ) {
             if (chain.isEmpty()) {
-                throw CertificateException("Serwer nie przesłał certyfikatu.")
+                throw PinnedCertificateException()
             }
-            val actual = MessageDigest.getInstance("SHA-256")
-                .digest(chain[0].encoded)
-                .joinToString("") { "%02X".format(it) }
-            if (!constantTimeEquals(expected, actual)) {
-                throw CertificateException(
-                    "Certyfikat TLS nie pasuje do fingerprintu z kodu QR."
-                )
+            val peerCertificate = chain[0]
+            peerCertificate.checkValidity()
+            if (!matches(peerCertificate)) {
+                throw PinnedCertificateException()
             }
         }
 
         override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
 
-        private fun constantTimeEquals(left: String, right: String): Boolean {
-            if (left.length != right.length) return false
-            var difference = 0
-            for (index in left.indices) {
-                difference = difference or (left[index].code xor right[index].code)
+        fun matches(certificate: X509Certificate): Boolean {
+            val actual = MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+            return MessageDigest.isEqual(expected, actual)
+        }
+
+        private fun decodeFingerprint(fingerprint: String): ByteArray {
+            require(fingerprint.matches(Regex("[A-Fa-f0-9]{64}"))) {
+                "Fingerprint certyfikatu jest nieprawidłowy."
             }
-            return difference == 0
+            return fingerprint.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        }
+    }
+
+    private class PinnedCertificateHostnameVerifier(
+        private val trustManager: CertificateFingerprintTrustManager
+    ) : javax.net.ssl.HostnameVerifier {
+        override fun verify(hostname: String, session: SSLSession): Boolean {
+            if (HttpsURLConnection.getDefaultHostnameVerifier().verify(hostname, session)) {
+                return true
+            }
+            // A hostname mismatch is acceptable only for the exact QR-pinned leaf certificate.
+            val certificate = session.peerCertificates.firstOrNull() as? X509Certificate
+                ?: return false
+            return trustManager.matches(certificate)
         }
     }
 
@@ -136,3 +159,7 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
         val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     }
 }
+
+internal class HomelabHttpException(val statusCode: Int) : IOException("HTTP $statusCode")
+
+internal class PinnedCertificateException : CertificateException()

@@ -1,6 +1,6 @@
 # Homelab Control Center Mobile
 
-Natwyny klient Android dla Homelab Control Center. Aplikacja obsługuje parowanie przez kod QR, fingerprint certyfikatu TLS, hosty/usługi, status, latencję, wyszukiwanie i automatyczne odświeżanie.
+Natywny klient Android dla Homelab Control Center. Aplikacja obsługuje parowanie przez kod QR, fingerprint certyfikatu TLS, hosty/usługi, status, latencję, wyszukiwanie i automatyczne odświeżanie.
 
 ## Wymagania
 
@@ -21,6 +21,13 @@ APK:
 ```text
 app\build\outputs\apk\debug\app-debug.apk
 ```
+
+## Wersje testowe
+
+Tag `v0.1.1-alpha` uruchamia workflow GitHub Actions, który buduje debugowy APK,
+nazywa go `HomelabControlCenterMobile-v0.1.1-alpha-TEST.apk`, dodaje sumy
+SHA-256 i publikuje całość jako wersję przedpremierową. Plik `TEST` służy wyłącznie
+do testów, a nie dystrybucji produkcyjnej.
 
 ## Instalacja na fizycznym telefonie
 
@@ -47,6 +54,10 @@ app\build\outputs\apk\debug\app-debug.apk
 5. W aplikacji PC otwórz **Ustawienia → Połącz aplikację mobilną**, uruchom serwer i kliknij **Nowy kod QR**.
 6. Na telefonie wybierz **Skanuj kod QR** i przyznaj dostęp do kamery.
 7. Po parowaniu sprawdź karty hostów i usług oraz ręczne/automatyczne odświeżanie.
+
+Jeżeli parowanie zgłasza brak połączenia albo limit czasu, sprawdź czy telefon i
+komputer są w tej samej sieci LAN/VPN, serwer mobilny nadal działa i zapora systemowa
+zezwala na port wskazany w kodzie QR.
 
 ## Bezpieczeństwo
 

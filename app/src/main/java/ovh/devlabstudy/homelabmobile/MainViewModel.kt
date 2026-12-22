@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -61,10 +62,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refresh()
                 startAutoRefresh()
             } catch (exception: Exception) {
+                if (exception is CancellationException) throw exception
                 _uiState.update {
                     it.copy(
                         isPairing = false,
-                        message = exception.message ?: "Nie udało się sparować urządzenia."
+                        message = NetworkErrorMessages.pairing(exception)
                     )
                 }
             }
@@ -90,7 +92,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } catch (exception: Exception) {
-                if (exception.message?.contains("401") == true) {
+                if (exception is CancellationException) throw exception
+                val statusCode = (exception as? HomelabHttpException)?.statusCode
+                if (statusCode == 401 || statusCode == 403) {
                     store.clear()
                     _uiState.update {
                         MainUiState(
@@ -104,7 +108,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             isRefreshing = false,
                             lastRefreshLabel = "Błąd odświeżania",
-                            message = exception.message ?: "Nie udało się odświeżyć danych."
+                            message = NetworkErrorMessages.refresh(exception)
                         )
                     }
                 }
