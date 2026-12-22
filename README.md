@@ -4,7 +4,7 @@ Natywny klient Android dla Homelab Control Center. Aplikacja obsługuje parowani
 
 ## Wymagania
 
-- Android Studio z Android SDK 37 i JDK 17+,
+- Android Studio z Android SDK 36 i JDK 17+,
 - telefon z Androidem 8.0 (API 26) lub nowszym,
 - telefon i komputer z Homelab Control Center w tej samej sieci LAN/VPN,
 - uruchomiony serwer mobilny HTTPS na komputerze.
