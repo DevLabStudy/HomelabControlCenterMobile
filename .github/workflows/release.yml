@@ -1,9 +1,9 @@
-name: Release v0.1.1-alpha
+name: Release
 
 on:
   push:
     tags:
-      - v0.1.1-alpha
+      - 'v*'
 
 permissions:
   contents: write
@@ -37,25 +37,30 @@ jobs:
       - name: Assemble debug APK
         run: ./gradlew --no-daemon assembleDebug
 
-      - name: Prepare test APK and checksum
+      - name: Prepare APK and checksum
         shell: bash
         run: |
           mkdir -p release
-          cp app/build/outputs/apk/debug/app-debug.apk \
-            "release/HomelabControlCenterMobile-v0.1.1-alpha-TEST.apk"
+          APK_NAME="HomelabControlCenterMobile-${GITHUB_REF_NAME}-TEST.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "release/${APK_NAME}"
           (
             cd release
-            sha256sum HomelabControlCenterMobile-v0.1.1-alpha-TEST.apk > SHA256SUMS.txt
+            sha256sum "${APK_NAME}" > SHA256SUMS.txt
           )
 
-      - name: Create GitHub prerelease
+      - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            release/HomelabControlCenterMobile-v0.1.1-alpha-TEST.apk \
+          APK_NAME="HomelabControlCenterMobile-${GITHUB_REF_NAME}-TEST.apk"
+          EXTRA_FLAGS=""
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            EXTRA_FLAGS="--prerelease"
+          fi
+          gh release create "${GITHUB_REF_NAME}" \
+            "release/${APK_NAME}" \
             release/SHA256SUMS.txt \
-            --prerelease \
+            $EXTRA_FLAGS \
             --verify-tag \
-            --title "v0.1.1-alpha (test APK)" \
+            --title "${GITHUB_REF_NAME} (test APK)" \
             --notes "Debug APK intended for testing only. SHA-256 checksum is included in SHA256SUMS.txt."
