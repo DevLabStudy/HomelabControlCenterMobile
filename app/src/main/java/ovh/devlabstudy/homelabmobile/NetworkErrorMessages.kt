@@ -19,6 +19,8 @@ object NetworkErrorMessages {
         if (http != null) return httpMessage(http.statusCode, pairing)
 
         return when {
+            causes.any { it is QrExpiredException } ->
+                exception.message ?: "Kod QR wygasł. Wygeneruj nowy kod na komputerze."
             causes.any { it is PinnedCertificateException } ->
                 "Certyfikat serwera nie zgadza się z kodem QR. Wygeneruj nowy kod."
             causes.any { it is SSLPeerUnverifiedException } ->
