@@ -11,7 +11,8 @@ data class PairingPayload(
     val port: Int,
     val tls: Boolean,
     val token: String,
-    val fingerprint: String
+    val fingerprint: String,
+    val expiresAt: String? = null
 ) {
     fun validate() {
         require(version == 1) { "Nieobsługiwana wersja kodu QR." }
@@ -22,8 +23,18 @@ data class PairingPayload(
         require(fingerprint.matches(Regex("[A-Fa-f0-9]{64}"))) {
             "Fingerprint certyfikatu jest nieprawidłowy."
         }
+        if (!expiresAt.isNullOrBlank()) {
+            val expiryMs = runCatching {
+                java.time.OffsetDateTime.parse(expiresAt).toInstant().toEpochMilli()
+            }.getOrNull()
+            if (expiryMs != null && System.currentTimeMillis() > expiryMs) {
+                throw QrExpiredException("Kod QR wygasł. Wygeneruj nowy kod na komputerze.")
+            }
+        }
     }
 }
+
+class QrExpiredException(message: String) : IllegalStateException(message)
 
 @Serializable
 data class PairingRequest(

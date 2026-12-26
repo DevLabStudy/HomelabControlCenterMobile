@@ -50,6 +50,19 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
             )
         }
 
+    suspend fun health(session: Session): Boolean =
+        withContext(Dispatchers.IO) {
+            val response = request(
+                client = pinnedClient(session.fingerprint, retryOnConnectionFailure = false),
+                request = Request.Builder()
+                    .url(session.baseUrl + "/health")
+                    .header("Accept", "application/json")
+                    .get()
+                    .build()
+            )
+            response.contains("\"ok\"", ignoreCase = true)
+        }
+
     suspend fun hosts(session: Session): List<HostStatus> =
         withContext(Dispatchers.IO) {
             val response = request(client(session), authorizedGet(session, "/hosts"))
@@ -60,6 +73,19 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
         withContext(Dispatchers.IO) {
             val response = request(client(session), authorizedGet(session, "/services"))
             json.decodeFromString<ServicesResponse>(response).services
+        }
+
+    suspend fun revokeSelf(session: Session) =
+        withContext(Dispatchers.IO) {
+            request(
+                client = pinnedClient(session.fingerprint, retryOnConnectionFailure = false),
+                request = Request.Builder()
+                    .url(session.baseUrl + "/devices/${session.deviceId}")
+                    .header("Authorization", "Bearer ${session.accessToken}")
+                    .header("Accept", "application/json")
+                    .delete()
+                    .build()
+            )
         }
 
     private fun client(session: Session): OkHttpClient =
@@ -93,8 +119,8 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
             .sslSocketFactory(sslContext.socketFactory, trustManager)
             .hostnameVerifier(PinnedCertificateHostnameVerifier(trustManager))
             .retryOnConnectionFailure(retryOnConnectionFailure)
-            .followRedirects(retryOnConnectionFailure)
-            .followSslRedirects(retryOnConnectionFailure)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .callTimeout(20, TimeUnit.SECONDS)
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)

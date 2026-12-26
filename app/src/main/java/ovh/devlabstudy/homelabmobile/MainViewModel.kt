@@ -78,39 +78,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.isRefreshing) return
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, message = null) }
-            try {
-                val hosts = async { api.hosts(session) }
-                val services = async { api.services(session) }
-                val loadedHosts = hosts.await()
-                val loadedServices = services.await()
+            val (hostsResult, servicesResult) = kotlinx.coroutines.coroutineScope {
+                val h = async { runCatching { api.hosts(session) } }
+                val s = async { runCatching { api.services(session) } }
+                h.await() to s.await()
+            }
+
+            val hostsEx = hostsResult.exceptionOrNull()
+            val servicesEx = servicesResult.exceptionOrNull()
+            if (hostsEx is CancellationException) throw hostsEx
+            if (servicesEx is CancellationException) throw servicesEx
+
+            val authCode = listOfNotNull(
+                (hostsEx as? HomelabHttpException)?.statusCode,
+                (servicesEx as? HomelabHttpException)?.statusCode
+            ).firstOrNull { it == 401 || it == 403 }
+
+            if (authCode != null) {
+                store.clear()
+                _uiState.update {
+                    MainUiState(
+                        autoRefreshSeconds = it.autoRefreshSeconds,
+                        message = "Urządzenie zostało unieważnione. Zeskanuj nowy kod."
+                    )
+                }
+                autoRefreshJob?.cancel()
+                return@launch
+            }
+
+            if (hostsEx == null && servicesEx == null) {
                 _uiState.update {
                     it.copy(
-                        hosts = loadedHosts,
-                        services = loadedServices,
+                        hosts = hostsResult.getOrDefault(emptyList()),
+                        services = servicesResult.getOrDefault(emptyList()),
                         isRefreshing = false,
                         lastRefreshLabel = "Zaktualizowano teraz"
                     )
                 }
-            } catch (exception: Exception) {
-                if (exception is CancellationException) throw exception
-                val statusCode = (exception as? HomelabHttpException)?.statusCode
-                if (statusCode == 401 || statusCode == 403) {
-                    store.clear()
-                    _uiState.update {
-                        MainUiState(
-                            autoRefreshSeconds = it.autoRefreshSeconds,
-                            message = "Urządzenie zostało unieważnione. Zeskanuj nowy kod."
-                        )
-                    }
-                    autoRefreshJob?.cancel()
-                } else {
-                    _uiState.update {
-                        it.copy(
-                            isRefreshing = false,
-                            lastRefreshLabel = "Błąd odświeżania",
-                            message = NetworkErrorMessages.refresh(exception)
-                        )
-                    }
+            } else {
+                val failedParts = buildList {
+                    if (hostsEx != null) add("hosts: ${NetworkErrorMessages.refresh(hostsEx)}")
+                    if (servicesEx != null) add("services: ${NetworkErrorMessages.refresh(servicesEx)}")
+                }
+                _uiState.update {
+                    it.copy(
+                        hosts = hostsResult.getOrNull() ?: it.hosts,
+                        services = servicesResult.getOrNull() ?: it.services,
+                        isRefreshing = false,
+                        lastRefreshLabel = "Błąd odświeżania",
+                        message = failedParts.joinToString(" | ")
+                    )
                 }
             }
         }
@@ -131,8 +148,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun disconnect() {
         autoRefreshJob?.cancel()
+        val activeSession = _uiState.value.session
         store.clear()
-        _uiState.value = MainUiState(message = "Połączenie zostało usunięte z telefonu.")
+        if (activeSession == null) {
+            _uiState.value = MainUiState(message = "Połączenie zostało usunięte z telefonu.")
+            return
+        }
+        viewModelScope.launch {
+            val notifiedPc = runCatching { api.revokeSelf(activeSession) }.isSuccess
+            val msg = if (notifiedPc) {
+                "Rozłączono i usunięto urządzenie z komputera."
+            } else {
+                "Usunięto połączenie z telefonu (komputer był nieosiągalny — usuń wpis ręcznie w panelu PC)."
+            }
+            _uiState.value = MainUiState(message = msg)
+        }
     }
 
     private fun startAutoRefresh() {
