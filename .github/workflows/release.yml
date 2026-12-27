@@ -41,7 +41,11 @@ jobs:
         shell: bash
         run: |
           mkdir -p release
-          APK_NAME="HomelabControlCenterMobile-${GITHUB_REF_NAME}-TEST.apk"
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            APK_NAME="HomelabControlCenterMobile-${GITHUB_REF_NAME}-TEST.apk"
+          else
+            APK_NAME="HomelabControlCenterMobile-${GITHUB_REF_NAME}.apk"
+          fi
           cp app/build/outputs/apk/debug/app-debug.apk "release/${APK_NAME}"
           (
             cd release
@@ -52,15 +56,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          APK_NAME="HomelabControlCenterMobile-${GITHUB_REF_NAME}-TEST.apk"
-          EXTRA_FLAGS=""
           if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            APK_NAME="HomelabControlCenterMobile-${GITHUB_REF_NAME}-TEST.apk"
             EXTRA_FLAGS="--prerelease"
+            RELEASE_TITLE="${GITHUB_REF_NAME} (test APK)"
+            RELEASE_NOTES="Debug APK intended for testing only. SHA-256 checksum is included in SHA256SUMS.txt."
+          else
+            APK_NAME="HomelabControlCenterMobile-${GITHUB_REF_NAME}.apk"
+            EXTRA_FLAGS="--latest"
+            RELEASE_TITLE="Homelab Control Center Mobile ${GITHUB_REF_NAME}"
+            RELEASE_NOTES="Stabilne wydanie Homelab Control Center Mobile ${GITHUB_REF_NAME}. Suma kontrolna znajduje się w SHA256SUMS.txt."
           fi
           gh release create "${GITHUB_REF_NAME}" \
             "release/${APK_NAME}" \
             release/SHA256SUMS.txt \
             $EXTRA_FLAGS \
             --verify-tag \
-            --title "${GITHUB_REF_NAME} (test APK)" \
-            --notes "Debug APK intended for testing only. SHA-256 checksum is included in SHA256SUMS.txt."
+            --title "${RELEASE_TITLE}" \
+            --notes "${RELEASE_NOTES}"
