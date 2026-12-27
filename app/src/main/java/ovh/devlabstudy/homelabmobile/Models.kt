@@ -79,7 +79,41 @@ data class HostStatus(
     val type: String,
     val online: Boolean,
     val latencyMs: Long? = null,
-    val status: String
+    val status: String,
+    val id: String = "",
+    val macAddress: String? = null
+) {
+    val effectiveId: String
+        get() = id.ifBlank { address }
+}
+
+@Serializable
+data class ExecRequest(val command: String)
+
+@Serializable
+data class ExecResponse(
+    val stdout: String = "",
+    val stderr: String = "",
+    val exitCode: Int = 0
+)
+
+@Serializable
+data class WolResponse(
+    val sent: Boolean = false,
+    val macAddress: String = ""
+)
+
+@Serializable
+data class DockerContainersResponse(
+    val connected: Boolean = false,
+    val containers: List<ServiceStatus> = emptyList()
+)
+
+@Serializable
+data class DockerActionResponse(
+    val ok: Boolean = false,
+    val id: String = "",
+    val action: String = ""
 )
 
 @Serializable

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -16,6 +17,8 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,9 +36,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudOff
@@ -43,10 +49,14 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SettingsEthernet
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -108,6 +118,7 @@ class MainActivity : ComponentActivity() {
 private enum class AppScreen {
     Pair,
     Dashboard,
+    HostDetails,
     Scanner
 }
 
@@ -120,7 +131,12 @@ private fun HomelabApp(viewModel: MainViewModel) {
     val screen = when {
         scanning -> AppScreen.Scanner
         state.session == null -> AppScreen.Pair
+        state.selectedHost != null -> AppScreen.HostDetails
         else -> AppScreen.Dashboard
+    }
+
+    BackHandler(enabled = screen == AppScreen.HostDetails) {
+        viewModel.clearSelectedHost()
     }
 
     LaunchedEffect(state.message) {
@@ -134,23 +150,43 @@ private fun HomelabApp(viewModel: MainViewModel) {
         topBar = {
             if (screen != AppScreen.Scanner) {
                 CenterAlignedTopAppBar(
+                    navigationIcon = {
+                        if (screen == AppScreen.HostDetails) {
+                            IconButton(onClick = viewModel::clearSelectedHost) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Powrót"
+                                )
+                            }
+                        }
+                    },
                     title = {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
-                                "HOMELAB CONTROL CENTER",
+                                if (screen == AppScreen.HostDetails) {
+                                    state.selectedHost?.name ?: "Szczegóły hosta"
+                                } else {
+                                    "HOMELAB CONTROL CENTER"
+                                },
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Black
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                if (state.session == null) "Mobilny klient" else
-                                    "${state.session!!.host}:${state.session!!.port}",
+                                when {
+                                    state.session == null -> "Mobilny klient"
+                                    screen == AppScreen.HostDetails ->
+                                        state.selectedHost?.address ?: ""
+                                    else -> "${state.session!!.host}:${state.session!!.port}"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.secondary
                             )
                         }
                     },
                     actions = {
-                        if (state.session != null) {
+                        if (state.session != null && screen != AppScreen.HostDetails) {
                             TextButton(onClick = viewModel::disconnect) {
                                 Text("Rozłącz")
                             }
@@ -194,8 +230,22 @@ private fun HomelabApp(viewModel: MainViewModel) {
                     onRefresh = viewModel::refresh,
                     onQuery = viewModel::updateQuery,
                     onAutoRefresh = viewModel::updateAutoRefresh,
-                    onDismissError = viewModel::dismissError
+                    onDismissError = viewModel::dismissError,
+                    onSelectHost = viewModel::selectHost,
+                    onDockerAction = viewModel::runDockerAction
                 )
+                AppScreen.HostDetails -> state.selectedHost?.let { host ->
+                    HostDetailsScreen(
+                        host = host,
+                        state = state,
+                        onBack = viewModel::clearSelectedHost,
+                        onRefresh = viewModel::refresh,
+                        onRunCommand = viewModel::runHostCommand,
+                        onClearTerminal = viewModel::clearTerminal,
+                        onWakeOnLan = viewModel::sendWakeOnLan,
+                        onDismissError = viewModel::dismissError
+                    )
+                }
             }
         }
     }
@@ -573,10 +623,16 @@ private fun DashboardScreen(
     onRefresh: () -> Unit,
     onQuery: (String) -> Unit,
     onAutoRefresh: (Int) -> Unit,
-    onDismissError: () -> Unit
+    onDismissError: () -> Unit,
+    onSelectHost: (HostStatus) -> Unit,
+    onDockerAction: (containerId: String, action: String) -> Unit
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    val tabs = listOf("Hosty (${state.hosts.size})", "Usługi (${state.services.size})")
+    val tabs = listOf(
+        "Hosty (${state.hosts.size})",
+        "Usługi (${state.services.size})",
+        "Docker (${state.dockerContainers.size})"
+    )
     val query = state.query.trim()
     val filteredHosts = state.hosts.filter {
         query.isBlank() ||
@@ -584,6 +640,11 @@ private fun DashboardScreen(
                 .any { value -> value.contains(query, ignoreCase = true) }
     }
     val filteredServices = state.services.filter {
+        query.isBlank() ||
+            listOf(it.name, it.type, it.status, it.url.orEmpty())
+                .any { value -> value.contains(query, ignoreCase = true) }
+    }
+    val filteredDocker = state.dockerContainers.filter {
         query.isBlank() ||
             listOf(it.name, it.type, it.status, it.url.orEmpty())
                 .any { value -> value.contains(query, ignoreCase = true) }
@@ -647,7 +708,7 @@ private fun DashboardScreen(
                 Tab(
                     selected = selectedTab == index,
                     onClick = { selectedTab = index },
-                    text = { Text(title) }
+                    text = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 )
             }
         }
@@ -658,16 +719,238 @@ private fun DashboardScreen(
             label = "list-transition",
             modifier = Modifier.fillMaxSize()
         ) { tab ->
-            if (tab == 0) {
-                StatusList(
+            when (tab) {
+                0 -> StatusList(
                     items = filteredHosts,
-                    itemContent = { HostCard(it) }
+                    emptyText = "Brak hostów dla aktywnego filtra.",
+                    itemContent = { HostCard(it, onClick = { onSelectHost(it) }) }
                 )
-            } else {
-                StatusList(
+                1 -> StatusList(
                     items = filteredServices,
+                    emptyText = "Brak usług dla aktywnego filtra.",
                     itemContent = { ServiceCard(it) }
                 )
+                else -> StatusList(
+                    items = filteredDocker,
+                    emptyText = if (state.dockerConnected) {
+                        "Brak kontenerów Docker."
+                    } else {
+                        "Orbit API nie jest połączone na komputerze PC."
+                    },
+                    itemContent = {
+                        DockerContainerCard(
+                            container = it,
+                            isLoading = state.dockerActionLoadingId == it.id,
+                            onAction = { action -> onDockerAction(it.id, action) }
+                        )
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HostDetailsScreen(
+    host: HostStatus,
+    state: MainUiState,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onRunCommand: (String) -> Unit,
+    onClearTerminal: () -> Unit,
+    onWakeOnLan: () -> Unit,
+    onDismissError: () -> Unit
+) {
+    var commandInput by rememberSaveable(host.effectiveId) { mutableStateOf("") }
+    val quickCommands = listOf("uptime", "df -h", "free -m", "docker ps")
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (state.errorBanner != null) {
+            ErrorBanner(
+                message = state.errorBanner,
+                onDismiss = onDismissError
+            )
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        if (host.online) Icons.Default.Cloud else Icons.Default.CloudOff,
+                        contentDescription = null,
+                        tint = if (host.online) Color(0xFF00D084) else Color(0xFFFF5A67),
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(host.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "${host.address} • ${host.type}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        host.latencyMs?.let { "$it ms" } ?: "--",
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.secondary,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+                Text(
+                    "Status: ${host.status}" + (host.macAddress?.let { " • MAC: $it" } ?: ""),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onRefresh,
+                enabled = !state.isRefreshing,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Ping / Odśwież")
+            }
+            Button(
+                onClick = onWakeOnLan,
+                enabled = !state.isSendingWol && !host.macAddress.isNullOrBlank(),
+                modifier = Modifier.weight(1f)
+            ) {
+                if (state.isSendingWol) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Default.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(if (host.macAddress.isNullOrBlank()) "Brak MAC" else "Wake-on-LAN")
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Terminal,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Szybki Terminal SSH",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onClearTerminal) {
+                        Text("Wyczyść")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    quickCommands.forEach { cmd ->
+                        AssistChip(
+                            onClick = { onRunCommand(cmd) },
+                            enabled = !state.isExecutingCommand,
+                            label = {
+                                Text(
+                                    cmd,
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(240.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF0B1120))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = state.terminalOutput,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF38BDF8),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = commandInput,
+                        onValueChange = { commandInput = it },
+                        label = { Text("Polecenie SSH") },
+                        placeholder = { Text("np. uptime") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions.Default,
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                val cmd = commandInput
+                                commandInput = ""
+                                onRunCommand(cmd)
+                            }
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            val cmd = commandInput
+                            commandInput = ""
+                            onRunCommand(cmd)
+                        },
+                        enabled = commandInput.isNotBlank() && !state.isExecutingCommand
+                    ) {
+                        if (state.isExecutingCommand) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Wyślij")
+                        }
+                    }
+                }
             }
         }
     }
@@ -676,6 +959,7 @@ private fun DashboardScreen(
 @Composable
 private fun <T> StatusList(
     items: List<T>,
+    emptyText: String = "Brak wyników dla aktywnego filtra.",
     itemContent: @Composable (T) -> Unit
 ) {
     LazyColumn(
@@ -691,7 +975,7 @@ private fun <T> StatusList(
                     )
                 ) {
                     Text(
-                        "Brak wyników dla aktywnego filtra.",
+                        emptyText,
                         modifier = Modifier.padding(20.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -704,13 +988,14 @@ private fun <T> StatusList(
 }
 
 @Composable
-private fun HostCard(host: HostStatus) {
+private fun HostCard(host: HostStatus, onClick: () -> Unit) {
     StatusCard(
         title = host.name,
         subtitle = "${host.address} • ${host.type}",
         status = host.status,
         latency = host.latencyMs?.let { "$it ms" },
-        online = host.online
+        online = host.online,
+        onClick = onClick
     )
 }
 
@@ -726,15 +1011,107 @@ private fun ServiceCard(service: ServiceStatus) {
 }
 
 @Composable
+private fun DockerContainerCard(
+    container: ServiceStatus,
+    isLoading: Boolean,
+    onAction: (String) -> Unit
+) {
+    val online = container.status.contains("up", ignoreCase = true) ||
+        container.status.contains("running", ignoreCase = true)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(if (online) Color(0xFF00D084) else Color(0xFFFF5A67))
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        container.name,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        container.type,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        container.status,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onAction("start") },
+                    enabled = !isLoading,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Start", style = MaterialTheme.typography.labelSmall)
+                }
+                OutlinedButton(
+                    onClick = { onAction("stop") },
+                    enabled = !isLoading,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Stop", style = MaterialTheme.typography.labelSmall)
+                }
+                OutlinedButton(
+                    onClick = { onAction("restart") },
+                    enabled = !isLoading,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text("Restart", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun StatusCard(
     title: String,
     subtitle: String,
     status: String,
     latency: String?,
-    online: Boolean
+    online: Boolean,
+    onClick: (() -> Unit)? = null
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
         ),

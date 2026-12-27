@@ -19,7 +19,12 @@ object NetworkErrorMessages {
     private fun describe(exception: Throwable, pairing: Boolean): String {
         val causes = generateSequence<Throwable>(exception) { it.cause }.toList()
         val http = causes.filterIsInstance<HomelabHttpException>().firstOrNull()
-        if (http != null) return httpMessage(http.statusCode, pairing)
+        if (http != null) {
+            if (http.statusCode !in listOf(401, 403) && !http.serverError.isNullOrBlank()) {
+                return http.serverError
+            }
+            return httpMessage(http.statusCode, pairing)
+        }
 
         val pinned = causes.filterIsInstance<PinnedCertificateException>().firstOrNull()
         if (pinned != null) {

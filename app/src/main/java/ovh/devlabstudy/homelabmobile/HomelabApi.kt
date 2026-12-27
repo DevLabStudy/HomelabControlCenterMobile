@@ -75,6 +75,58 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
             json.decodeFromString<ServicesResponse>(response).services
         }
 
+    suspend fun execHostCommand(session: Session, hostId: String, command: String): ExecResponse =
+        withContext(Dispatchers.IO) {
+            val encodedId = java.net.URLEncoder.encode(hostId, "UTF-8")
+            val response = request(
+                client = pinnedClient(session.fingerprint, retryOnConnectionFailure = false),
+                request = Request.Builder()
+                    .url(session.baseUrl + "/hosts/$encodedId/exec")
+                    .header("Authorization", "Bearer ${session.accessToken}")
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json; charset=utf-8")
+                    .post(json.encodeToString(ExecRequest(command)).toRequestBody(jsonMediaType))
+                    .build()
+            )
+            json.decodeFromString<ExecResponse>(response)
+        }
+
+    suspend fun wakeOnLan(session: Session, hostId: String): WolResponse =
+        withContext(Dispatchers.IO) {
+            val encodedId = java.net.URLEncoder.encode(hostId, "UTF-8")
+            val response = request(
+                client = pinnedClient(session.fingerprint, retryOnConnectionFailure = false),
+                request = Request.Builder()
+                    .url(session.baseUrl + "/hosts/$encodedId/wol")
+                    .header("Authorization", "Bearer ${session.accessToken}")
+                    .header("Accept", "application/json")
+                    .post(ByteArray(0).toRequestBody(null))
+                    .build()
+            )
+            json.decodeFromString<WolResponse>(response)
+        }
+
+    suspend fun dockerContainers(session: Session): DockerContainersResponse =
+        withContext(Dispatchers.IO) {
+            val response = request(client(session), authorizedGet(session, "/docker/containers"))
+            json.decodeFromString<DockerContainersResponse>(response)
+        }
+
+    suspend fun dockerAction(session: Session, containerId: String, action: String): DockerActionResponse =
+        withContext(Dispatchers.IO) {
+            val encodedId = java.net.URLEncoder.encode(containerId, "UTF-8")
+            val response = request(
+                client = pinnedClient(session.fingerprint, retryOnConnectionFailure = false),
+                request = Request.Builder()
+                    .url(session.baseUrl + "/docker/containers/$encodedId/$action")
+                    .header("Authorization", "Bearer ${session.accessToken}")
+                    .header("Accept", "application/json")
+                    .post(ByteArray(0).toRequestBody(null))
+                    .build()
+            )
+            json.decodeFromString<DockerActionResponse>(response)
+        }
+
     suspend fun revokeSelf(session: Session) =
         withContext(Dispatchers.IO) {
             request(
@@ -194,7 +246,12 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
     private fun request(client: OkHttpClient, request: Request): String {
         client.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throw HomelabHttpException(response.code)
+            if (!response.isSuccessful) {
+                val serverError = runCatching {
+                    json.decodeFromString<Map<String, String>>(body)["error"]
+                }.getOrNull()
+                throw HomelabHttpException(response.code, serverError)
+            }
             return body
         }
     }
@@ -283,6 +340,9 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
     }
 }
 
-internal class HomelabHttpException(val statusCode: Int) : IOException("HTTP $statusCode")
+internal class HomelabHttpException(
+    val statusCode: Int,
+    val serverError: String? = null
+) : IOException(serverError?.let { "HTTP $statusCode: $it" } ?: "HTTP $statusCode")
 
 internal class PinnedCertificateException(detail: String) : CertificateException(detail)

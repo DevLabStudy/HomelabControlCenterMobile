@@ -28,6 +28,13 @@ data class MainUiState(
     val session: Session? = null,
     val hosts: List<HostStatus> = emptyList(),
     val services: List<ServiceStatus> = emptyList(),
+    val dockerConnected: Boolean = false,
+    val dockerContainers: List<ServiceStatus> = emptyList(),
+    val dockerActionLoadingId: String? = null,
+    val selectedHost: HostStatus? = null,
+    val terminalOutput: String = "",
+    val isExecutingCommand: Boolean = false,
+    val isSendingWol: Boolean = false,
     val query: String = "",
     val isRefreshing: Boolean = false,
     val isPairing: Boolean = false,
@@ -277,20 +284,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.isRefreshing) return
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, message = null) }
-            val (hostsResult, servicesResult) = kotlinx.coroutines.coroutineScope {
+            val (hostsResult, servicesResult, dockerResult) = kotlinx.coroutines.coroutineScope {
                 val h = async { runCatching { api.hosts(session) } }
                 val s = async { runCatching { api.services(session) } }
-                h.await() to s.await()
+                val d = async { runCatching { api.dockerContainers(session) } }
+                Triple(h.await(), s.await(), d.await())
             }
 
             val hostsEx = hostsResult.exceptionOrNull()
             val servicesEx = servicesResult.exceptionOrNull()
+            val dockerEx = dockerResult.exceptionOrNull()
             if (hostsEx is CancellationException) throw hostsEx
             if (servicesEx is CancellationException) throw servicesEx
+            if (dockerEx is CancellationException) throw dockerEx
 
             val authCode = listOfNotNull(
                 (hostsEx as? HomelabHttpException)?.statusCode,
-                (servicesEx as? HomelabHttpException)?.statusCode
+                (servicesEx as? HomelabHttpException)?.statusCode,
+                (dockerEx as? HomelabHttpException)?.statusCode
             ).firstOrNull { it == 401 || it == 403 }
 
             if (authCode != null) {
@@ -305,11 +316,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
+            val newHosts = hostsResult.getOrNull() ?: _uiState.value.hosts
+            val updatedSelectedHost = _uiState.value.selectedHost?.let { current ->
+                newHosts.firstOrNull { it.effectiveId == current.effectiveId } ?: current
+            }
+            val dockerSnapshot = dockerResult.getOrNull()
+
             if (hostsEx == null && servicesEx == null) {
                 _uiState.update {
                     it.copy(
-                        hosts = hostsResult.getOrDefault(emptyList()),
+                        hosts = newHosts,
+                        selectedHost = updatedSelectedHost,
                         services = servicesResult.getOrDefault(emptyList()),
+                        dockerConnected = dockerSnapshot?.connected ?: it.dockerConnected,
+                        dockerContainers = dockerSnapshot?.containers ?: it.dockerContainers,
                         isRefreshing = false,
                         errorBanner = null,
                         lastRefreshLabel = "Zaktualizowano teraz"
@@ -323,11 +343,135 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val errMsg = failedParts.joinToString("\n")
                 _uiState.update {
                     it.copy(
-                        hosts = hostsResult.getOrNull() ?: it.hosts,
+                        hosts = newHosts,
+                        selectedHost = updatedSelectedHost,
                         services = servicesResult.getOrNull() ?: it.services,
+                        dockerConnected = dockerSnapshot?.connected ?: it.dockerConnected,
+                        dockerContainers = dockerSnapshot?.containers ?: it.dockerContainers,
                         isRefreshing = false,
                         lastRefreshLabel = "Błąd połączenia",
                         errorBanner = errMsg
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectHost(host: HostStatus) {
+        _uiState.update {
+            it.copy(
+                selectedHost = host,
+                terminalOutput = if (it.selectedHost?.effectiveId == host.effectiveId) {
+                    it.terminalOutput
+                } else {
+                    "[Gotowy do wykonywania poleceń SSH na ${host.name} (${host.address})]\n"
+                }
+            )
+        }
+    }
+
+    fun clearSelectedHost() {
+        _uiState.update { it.copy(selectedHost = null) }
+    }
+
+    fun clearTerminal() {
+        val host = _uiState.value.selectedHost
+        val header = if (host != null) "[${host.name} • ${host.address}]\n" else ""
+        _uiState.update { it.copy(terminalOutput = header) }
+    }
+
+    fun runHostCommand(command: String) {
+        val session = _uiState.value.session ?: return
+        val host = _uiState.value.selectedHost ?: return
+        val trimmed = command.trim()
+        if (trimmed.isEmpty() || _uiState.value.isExecutingCommand) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isExecutingCommand = true,
+                    errorBanner = null,
+                    terminalOutput = it.terminalOutput + "\n$ $trimmed\n"
+                )
+            }
+            try {
+                val res = api.execHostCommand(session, host.effectiveId, trimmed)
+                val out = buildString {
+                    if (res.stdout.isNotBlank()) append(res.stdout.trimEnd()).append('\n')
+                    if (res.stderr.isNotBlank()) append("[stderr] ").append(res.stderr.trimEnd()).append('\n')
+                    if (res.stdout.isBlank() && res.stderr.isBlank()) append("(brak wyjścia)\n")
+                    append("[exit ${res.exitCode}]\n")
+                }
+                _uiState.update {
+                    it.copy(
+                        isExecutingCommand = false,
+                        terminalOutput = it.terminalOutput + out
+                    )
+                }
+            } catch (exception: Exception) {
+                if (exception is CancellationException) throw exception
+                val err = NetworkErrorMessages.refresh(exception)
+                _uiState.update {
+                    it.copy(
+                        isExecutingCommand = false,
+                        terminalOutput = it.terminalOutput + "[BŁĄD] $err\n",
+                        errorBanner = err
+                    )
+                }
+            }
+        }
+    }
+
+    fun sendWakeOnLan() {
+        val session = _uiState.value.session ?: return
+        val host = _uiState.value.selectedHost ?: return
+        if (_uiState.value.isSendingWol) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSendingWol = true, errorBanner = null) }
+            try {
+                val res = api.wakeOnLan(session, host.effectiveId)
+                _uiState.update {
+                    it.copy(
+                        isSendingWol = false,
+                        message = "Wysłano pakiet Wake-on-LAN do ${host.name} (${res.macAddress})."
+                    )
+                }
+            } catch (exception: Exception) {
+                if (exception is CancellationException) throw exception
+                _uiState.update {
+                    it.copy(
+                        isSendingWol = false,
+                        errorBanner = NetworkErrorMessages.refresh(exception)
+                    )
+                }
+            }
+        }
+    }
+
+    fun runDockerAction(containerId: String, action: String) {
+        val session = _uiState.value.session ?: return
+        if (_uiState.value.dockerActionLoadingId != null) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(dockerActionLoadingId = containerId, errorBanner = null) }
+            try {
+                api.dockerAction(session, containerId, action)
+                val snapshot = api.dockerContainers(session)
+                _uiState.update {
+                    it.copy(
+                        dockerActionLoadingId = null,
+                        dockerConnected = snapshot.connected,
+                        dockerContainers = snapshot.containers,
+                        message = "Wykonano '$action' na kontenerze."
+                    )
+                }
+            } catch (exception: Exception) {
+                if (exception is CancellationException) throw exception
+                _uiState.update {
+                    it.copy(
+                        dockerActionLoadingId = null,
+                        errorBanner = NetworkErrorMessages.refresh(exception)
                     )
                 }
             }
