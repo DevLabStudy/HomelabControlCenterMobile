@@ -14,8 +14,8 @@ android {
         applicationId = "ovh.devlabstudy.homelabmobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.2.1-alpha"
+        versionCode = 5
+        versionName = "0.2.2-alpha"
     }
 
     buildTypes {

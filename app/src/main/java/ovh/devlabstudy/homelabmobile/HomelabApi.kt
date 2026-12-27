@@ -44,7 +44,7 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
             Session(
                 host = payload.host,
                 port = payload.port,
-                fingerprint = payload.fingerprint.uppercase(),
+                fingerprint = payload.normalizedFingerprint(),
                 accessToken = pairing.accessToken,
                 deviceId = pairing.deviceId
             )
@@ -134,7 +134,7 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
                 }
 
                 override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String) {
-                    if (chain.isEmpty()) throw PinnedCertificateException()
+                    if (chain.isEmpty()) throw PinnedCertificateException("serwer nie wysłał certyfikatu")
                     val leaf = chain[0]
                     leaf.checkValidity()
                     val digest = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
@@ -170,7 +170,7 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
             require(health.status.equals("ok", ignoreCase = true) && health.app == "HomelabControlCenter") {
                 "Pod tym adresem nie działa serwer Homelab Control Center."
             }
-            val fp = capturedFingerprint ?: throw PinnedCertificateException()
+            val fp = capturedFingerprint ?: throw PinnedCertificateException("nie udało się odczytać certyfikatu serwera")
             ServerProbeResult(
                 host = trimmedHost,
                 port = port,
@@ -224,7 +224,8 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
     private class CertificateFingerprintTrustManager(
         fingerprint: String
     ) : X509TrustManager {
-        private val expected = decodeFingerprint(fingerprint)
+        private val expectedHex = fingerprint.replace(":", "").replace(" ", "").trim().uppercase()
+        private val expected = decodeFingerprint(expectedHex)
 
         override fun checkClientTrusted(chain: Array<out X509Certificate>, authType: String) {
             throw CertificateException("Certyfikat klienta nie jest obsługiwany.")
@@ -235,12 +236,16 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
             authType: String
         ) {
             if (chain.isEmpty()) {
-                throw PinnedCertificateException()
+                throw PinnedCertificateException("serwer nie wysłał certyfikatu")
             }
             val peerCertificate = chain[0]
             peerCertificate.checkValidity()
-            if (!matches(peerCertificate)) {
-                throw PinnedCertificateException()
+            val actualBytes = MessageDigest.getInstance("SHA-256").digest(peerCertificate.encoded)
+            if (!MessageDigest.isEqual(expected, actualBytes)) {
+                val actualHex = actualBytes.joinToString("") { "%02X".format(it) }
+                throw PinnedCertificateException(
+                    "mismatch fingerprint: oczekiwano ${expectedHex.take(12)}…, otrzymano ${actualHex.take(12)}…"
+                )
             }
         }
 
@@ -251,11 +256,11 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
             return MessageDigest.isEqual(expected, actual)
         }
 
-        private fun decodeFingerprint(fingerprint: String): ByteArray {
-            require(fingerprint.matches(Regex("[A-Fa-f0-9]{64}"))) {
+        private fun decodeFingerprint(normalized: String): ByteArray {
+            require(normalized.matches(Regex("[A-F0-9]{64}"))) {
                 "Fingerprint certyfikatu jest nieprawidłowy."
             }
-            return fingerprint.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            return normalized.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         }
     }
 
@@ -280,4 +285,4 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
 
 internal class HomelabHttpException(val statusCode: Int) : IOException("HTTP $statusCode")
 
-internal class PinnedCertificateException : CertificateException()
+internal class PinnedCertificateException(detail: String) : CertificateException(detail)

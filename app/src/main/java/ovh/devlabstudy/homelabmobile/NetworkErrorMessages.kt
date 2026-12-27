@@ -4,6 +4,9 @@ import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.cert.CertificateException
+import java.security.cert.CertificateExpiredException
+import java.security.cert.CertificateNotYetValidException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.serialization.SerializationException
@@ -18,15 +21,24 @@ object NetworkErrorMessages {
         val http = causes.filterIsInstance<HomelabHttpException>().firstOrNull()
         if (http != null) return httpMessage(http.statusCode, pairing)
 
+        val pinned = causes.filterIsInstance<PinnedCertificateException>().firstOrNull()
+        if (pinned != null) {
+            val detail = pinned.message?.takeIf { it.isNotBlank() } ?: "niezgodny fingerprint"
+            return "Certyfikat serwera nie zgadza się z kodem QR (TLS: $detail). Wygeneruj nowy kod."
+        }
+
+        val detail = causes.asReversed()
+            .firstNotNullOfOrNull { it.message?.trim()?.takeIf(String::isNotEmpty) }
+
         return when {
             causes.any { it is QrExpiredException } ->
                 exception.message ?: "Kod QR wygasł. Wygeneruj nowy kod na komputerze."
-            causes.any { it is PinnedCertificateException } ->
-                "Certyfikat serwera nie zgadza się z kodem QR. Wygeneruj nowy kod."
+            causes.any { it is CertificateExpiredException || it is CertificateNotYetValidException } ->
+                "TLS: certyfikat serwera wygasł lub ma nieprawidłową datę${detail?.let { " ($it)" }.orEmpty()}."
             causes.any { it is SSLPeerUnverifiedException } ->
-                "Nie udało się zweryfikować certyfikatu serwera. Wygeneruj nowy kod QR."
-            causes.any { it is SSLHandshakeException } ->
-                "Nie można zestawić bezpiecznego połączenia TLS. Sprawdź serwer mobilny i kod QR."
+                "TLS: nie udało się zweryfikować certyfikatu/hosta${detail?.let { " ($it)" }.orEmpty()}. Wygeneruj nowy kod QR."
+            causes.any { it is SSLHandshakeException || it is CertificateException } ->
+                "Nie można zestawić bezpiecznego połączenia TLS${detail?.let { " ($it)" }.orEmpty()}. Sprawdź serwer mobilny i kod QR."
             causes.any { it is UnknownHostException } ->
                 "Nie znaleziono serwera. Sprawdź adres komputera i sieć Wi‑Fi telefonu."
             causes.any { it is ConnectException } ->
@@ -34,11 +46,11 @@ object NetworkErrorMessages {
             causes.any { it is SocketTimeoutException || it is InterruptedIOException } ->
                 "Serwer nie odpowiada. Sprawdź tę samą sieć LAN i zaporę na komputerze."
             pairing && causes.any { it is SerializationException || it is IllegalArgumentException } ->
-                "Kod QR jest nieprawidłowy lub pochodzi z nieobsługiwanej wersji aplikacji."
+                detail ?: "Kod QR jest nieprawidłowy lub pochodzi z nieobsługiwanej wersji aplikacji."
             pairing ->
-                "Parowanie nie powiodło się. Sprawdź serwer mobilny, sieć LAN i zaporę."
+                "Parowanie nie powiodło się${detail?.let { " ($it)" }.orEmpty()}. Sprawdź serwer mobilny, sieć LAN i zaporę."
             else ->
-                "Połączenie zostało przerwane. Sprawdź serwer mobilny, sieć LAN i zaporę."
+                "Połączenie zostało przerwane${detail?.let { " ($it)" }.orEmpty()}. Sprawdź serwer mobilny, sieć LAN i zaporę."
         }
     }
 

@@ -20,7 +20,7 @@ data class PairingPayload(
         require(tls) { "Wymagane jest szyfrowanie TLS." }
         require(host.isNotBlank() && port in 1024..65535) { "Nieprawidłowy adres serwera." }
         require(token.length >= 32) { "Token parowania jest nieprawidłowy." }
-        require(fingerprint.matches(Regex("[A-Fa-f0-9]{64}"))) {
+        require(normalizedFingerprint().matches(Regex("[A-F0-9]{64}"))) {
             "Fingerprint certyfikatu jest nieprawidłowy."
         }
         if (!expiresAt.isNullOrBlank()) {
@@ -33,6 +33,9 @@ data class PairingPayload(
             }
         }
     }
+
+    fun normalizedFingerprint(): String =
+        fingerprint.replace(":", "").replace(" ", "").trim().uppercase()
 }
 
 class QrExpiredException(message: String) : IllegalStateException(message)
