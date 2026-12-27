@@ -71,7 +71,9 @@ fun QrCameraPreview(onQrCode: (String) -> Unit) {
         )
         onDispose {
             handled.set(true)
-            cameraProviderFuture.get().unbindAll()
+            if (cameraProviderFuture.isDone) {
+                runCatching { cameraProviderFuture.get().unbindAll() }
+            }
             executor.shutdown()
         }
     }

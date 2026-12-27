@@ -27,7 +27,8 @@ data class PairingPayload(
             val expiryMs = runCatching {
                 java.time.OffsetDateTime.parse(expiresAt).toInstant().toEpochMilli()
             }.getOrNull()
-            if (expiryMs != null && System.currentTimeMillis() > expiryMs) {
+            // Allow 2 minutes of clock skew between PC and phone; PC enforces exact TTL.
+            if (expiryMs != null && System.currentTimeMillis() > expiryMs + 120_000L) {
                 throw QrExpiredException("Kod QR wygasł. Wygeneruj nowy kod na komputerze.")
             }
         }
@@ -35,6 +36,21 @@ data class PairingPayload(
 }
 
 class QrExpiredException(message: String) : IllegalStateException(message)
+
+data class ServerProbeResult(
+    val host: String,
+    val port: Int,
+    val fingerprint: String,
+    val app: String,
+    val version: String
+)
+
+@Serializable
+data class HealthResponse(
+    val status: String = "",
+    val app: String = "",
+    val version: String = ""
+)
 
 @Serializable
 data class PairingRequest(

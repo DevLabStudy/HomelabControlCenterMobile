@@ -30,16 +30,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SettingsEthernet
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -50,6 +59,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -71,9 +81,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -163,8 +175,12 @@ private fun HomelabApp(viewModel: MainViewModel) {
         ) { target ->
             when (target) {
                 AppScreen.Pair -> PairScreen(
-                    isPairing = state.isPairing,
-                    onScan = { scanning = true }
+                    state = state,
+                    onScan = { scanning = true },
+                    onManualPair = viewModel::pairManual,
+                    onTestConnection = viewModel::testManualConnection,
+                    onPasteJson = viewModel::pair,
+                    onDismissError = viewModel::dismissError
                 )
                 AppScreen.Scanner -> ScannerScreen(
                     onCancel = { scanning = false },
@@ -177,7 +193,101 @@ private fun HomelabApp(viewModel: MainViewModel) {
                     state = state,
                     onRefresh = viewModel::refresh,
                     onQuery = viewModel::updateQuery,
-                    onAutoRefresh = viewModel::updateAutoRefresh
+                    onAutoRefresh = viewModel::updateAutoRefresh,
+                    onDismissError = viewModel::dismissError
+                )
+            }
+        }
+    }
+
+    state.pendingManualPair?.let { pending ->
+        AlertDialog(
+            onDismissRequest = viewModel::cancelPendingManualPair,
+            title = { Text("Zweryfikuj certyfikat PC") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Połączono z serwerem Homelab Control Center (${pending.host}:${pending.port}, v${pending.serverVersion}).",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        "Sprawdź, czy poniższy fingerprint SHA-256 zgadza się z tym widocznym na ekranie komputera:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        pending.fingerprint,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = viewModel::confirmPendingManualPair) {
+                    Text("Zaufaj i połącz")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::cancelPendingManualPair) {
+                    Text("Anuluj")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ErrorBanner(
+    message: String,
+    onDismiss: () -> Unit,
+    onRetry: (() -> Unit)? = null
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = Color(0xFF3B151B)
+        ),
+        shape = RoundedCornerShape(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Icon(
+                Icons.Default.ErrorOutline,
+                contentDescription = null,
+                tint = Color(0xFFFF6B78),
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(20.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFFFD6DA)
+                )
+                if (onRetry != null) {
+                    Spacer(Modifier.height(6.dp))
+                    TextButton(
+                        onClick = onRetry,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text("Ponów próbę", color = Color(0xFFFF8A95))
+                    }
+                }
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "Zamknij błąd",
+                    tint = Color(0xFFFFB3BA),
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
@@ -185,16 +295,31 @@ private fun HomelabApp(viewModel: MainViewModel) {
 }
 
 @Composable
-private fun PairScreen(isPairing: Boolean, onScan: () -> Unit) {
+private fun PairScreen(
+    state: MainUiState,
+    onScan: () -> Unit,
+    onManualPair: (host: String, port: String, token: String, fingerprint: String) -> Unit,
+    onTestConnection: (host: String, port: String, fingerprint: String) -> Unit,
+    onPasteJson: (String) -> Unit,
+    onDismissError: () -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    var showManual by rememberSaveable { mutableStateOf(false) }
+    var hostInput by rememberSaveable { mutableStateOf("") }
+    var portInput by rememberSaveable { mutableStateOf("8443") }
+    var tokenInput by rememberSaveable { mutableStateOf("") }
+    var fingerprintInput by rememberSaveable { mutableStateOf("") }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Surface(
-            modifier = Modifier.size(120.dp),
+            modifier = Modifier.size(104.dp),
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceVariant
         ) {
@@ -202,38 +327,182 @@ private fun PairScreen(isPairing: Boolean, onScan: () -> Unit) {
                 Icons.Default.QrCodeScanner,
                 contentDescription = null,
                 modifier = Modifier
-                    .padding(28.dp)
+                    .padding(24.dp)
                     .fillMaxSize(),
                 tint = MaterialTheme.colorScheme.primary
             )
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(20.dp))
         Text(
             "Połącz telefon z PC",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
-            "Zeskanuj kod z sekcji Ustawienia → Połącz aplikację mobilną. " +
-                "Fingerprint certyfikatu i jednorazowy token zostaną zweryfikowane lokalnie.",
+            "Zeskanuj kod QR z aplikacji PC (Urządzenia i Mobile) lub połącz się ręcznie przez IP i port.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(Modifier.height(28.dp))
+
+        if (state.errorBanner != null) {
+            Spacer(Modifier.height(16.dp))
+            ErrorBanner(
+                message = state.errorBanner,
+                onDismiss = onDismissError
+            )
+        }
+
+        Spacer(Modifier.height(22.dp))
         Button(
             onClick = onScan,
-            enabled = !isPairing,
+            enabled = !state.isPairing,
             modifier = Modifier.fillMaxWidth()
         ) {
-            if (isPairing) {
+            if (state.isPairing) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp
                 )
                 Spacer(Modifier.width(10.dp))
             }
-            Text(if (isPairing) "Parowanie..." else "Skanuj kod QR")
+            Text(if (state.isPairing) "Parowanie..." else "Skanuj kod QR")
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { showManual = !showManual },
+                enabled = !state.isPairing,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    if (showManual) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Wpisz IP ręcznie")
+            }
+            OutlinedButton(
+                onClick = {
+                    val clip = clipboard.getText()?.text?.trim().orEmpty()
+                    if (clip.isNotEmpty()) {
+                        onPasteJson(clip)
+                    }
+                },
+                enabled = !state.isPairing
+            ) {
+                Icon(
+                    Icons.Default.ContentPaste,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Wklej JSON")
+            }
+        }
+
+        if (showManual) {
+            Spacer(Modifier.height(14.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                ),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "Połączenie ręczne (HTTPS)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = hostInput,
+                            onValueChange = { hostInput = it },
+                            label = { Text("Adres IP PC") },
+                            placeholder = { Text("192.168.1.25") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = portInput,
+                            onValueChange = { portInput = it.filter(Char::isDigit) },
+                            label = { Text("Port") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.width(96.dp)
+                        )
+                    }
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = { tokenInput = it },
+                        label = { Text("Token parowania") },
+                        placeholder = { Text("Wklej token z ekranu PC") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = fingerprintInput,
+                        onValueChange = { fingerprintInput = it },
+                        label = { Text("Fingerprint SHA-256 (opcjonalnie)") },
+                        placeholder = { Text("Zostaw puste, aby zweryfikować przy połączeniu") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (state.connectionTestResult != null) {
+                        Text(
+                            state.connectionTestResult,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color(0xFF00D084)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onTestConnection(hostInput, portInput, fingerprintInput)
+                            },
+                            enabled = !state.isTestingConnection && !state.isPairing,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (state.isTestingConnection) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text("Testuj")
+                        }
+                        Button(
+                            onClick = {
+                                onManualPair(hostInput, portInput, tokenInput, fingerprintInput)
+                            },
+                            enabled = !state.isPairing,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Połącz")
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -303,7 +572,8 @@ private fun DashboardScreen(
     state: MainUiState,
     onRefresh: () -> Unit,
     onQuery: (String) -> Unit,
-    onAutoRefresh: (Int) -> Unit
+    onAutoRefresh: (Int) -> Unit,
+    onDismissError: () -> Unit
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = listOf("Hosty (${state.hosts.size})", "Usługi (${state.services.size})")
@@ -324,6 +594,13 @@ private fun DashboardScreen(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (state.errorBanner != null) {
+                ErrorBanner(
+                    message = state.errorBanner,
+                    onDismiss = onDismissError,
+                    onRetry = onRefresh
+                )
+            }
             OutlinedTextField(
                 value = state.query,
                 onValueChange = onQuery,

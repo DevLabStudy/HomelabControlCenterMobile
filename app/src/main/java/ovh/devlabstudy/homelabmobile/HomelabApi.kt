@@ -88,6 +88,98 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
             )
         }
 
+    suspend fun testConnection(host: String, port: Int, fingerprint: String?): ServerProbeResult =
+        withContext(Dispatchers.IO) {
+            val trimmedHost = host.trim()
+            require(trimmedHost.isNotBlank()) { "Podaj adres IP lub nazwę hosta komputera." }
+            require(port in 1024..65535) { "Port musi być z zakresu 1024–65535." }
+
+            val cleanFingerprint = fingerprint?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanFingerprint != null) {
+                val response = request(
+                    client = pinnedClient(cleanFingerprint, retryOnConnectionFailure = false),
+                    request = Request.Builder()
+                        .url("https://$trimmedHost:$port/api/v1/health")
+                        .header("Accept", "application/json")
+                        .get()
+                        .build()
+                )
+                val health = json.decodeFromString<HealthResponse>(response)
+                require(health.status.equals("ok", ignoreCase = true)) {
+                    "Serwer odpowiedział nieoczekiwanym statusem."
+                }
+                ServerProbeResult(
+                    host = trimmedHost,
+                    port = port,
+                    fingerprint = cleanFingerprint.uppercase(),
+                    app = health.app,
+                    version = health.version
+                )
+            } else {
+                probeServer(trimmedHost, port)
+            }
+        }
+
+    @SuppressLint("CustomX509TrustManager")
+    suspend fun probeServer(host: String, port: Int): ServerProbeResult =
+        withContext(Dispatchers.IO) {
+            val trimmedHost = host.trim()
+            require(trimmedHost.isNotBlank()) { "Podaj adres IP lub nazwę hosta komputera." }
+            require(port in 1024..65535) { "Port musi być z zakresu 1024–65535." }
+
+            var capturedFingerprint: String? = null
+            val captureTrustManager = object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>, authType: String) {
+                    throw CertificateException("Certyfikat klienta nie jest obsługiwany.")
+                }
+
+                override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String) {
+                    if (chain.isEmpty()) throw PinnedCertificateException()
+                    val leaf = chain[0]
+                    leaf.checkValidity()
+                    val digest = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
+                    capturedFingerprint = digest.joinToString("") { "%02X".format(it) }
+                }
+
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            }
+
+            val sslContext = SSLContext.getInstance("TLS").apply {
+                init(null, arrayOf<TrustManager>(captureTrustManager), SecureRandom())
+            }
+            val probeClient = OkHttpClient.Builder()
+                .sslSocketFactory(sslContext.socketFactory, captureTrustManager)
+                .hostnameVerifier { _, _ -> capturedFingerprint != null }
+                .retryOnConnectionFailure(false)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .callTimeout(10, TimeUnit.SECONDS)
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(8, TimeUnit.SECONDS)
+                .build()
+
+            val response = request(
+                client = probeClient,
+                request = Request.Builder()
+                    .url("https://$trimmedHost:$port/api/v1/health")
+                    .header("Accept", "application/json")
+                    .get()
+                    .build()
+            )
+            val health = json.decodeFromString<HealthResponse>(response)
+            require(health.status.equals("ok", ignoreCase = true) && health.app == "HomelabControlCenter") {
+                "Pod tym adresem nie działa serwer Homelab Control Center."
+            }
+            val fp = capturedFingerprint ?: throw PinnedCertificateException()
+            ServerProbeResult(
+                host = trimmedHost,
+                port = port,
+                fingerprint = fp,
+                app = health.app,
+                version = health.version
+            )
+        }
+
     private fun client(session: Session): OkHttpClient =
         pinnedClient(session.fingerprint)
 

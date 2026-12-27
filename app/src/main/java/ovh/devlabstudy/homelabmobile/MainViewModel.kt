@@ -16,6 +16,14 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.decodeFromString
 
+data class PendingManualPair(
+    val host: String,
+    val port: Int,
+    val token: String,
+    val fingerprint: String,
+    val serverVersion: String
+)
+
 data class MainUiState(
     val session: Session? = null,
     val hosts: List<HostStatus> = emptyList(),
@@ -23,8 +31,12 @@ data class MainUiState(
     val query: String = "",
     val isRefreshing: Boolean = false,
     val isPairing: Boolean = false,
+    val isTestingConnection: Boolean = false,
+    val connectionTestResult: String? = null,
+    val pendingManualPair: PendingManualPair? = null,
     val autoRefreshSeconds: Int = 30,
     val message: String? = null,
+    val errorBanner: String? = null,
     val lastRefreshLabel: String = "Jeszcze nie odświeżano"
 )
 
@@ -46,9 +58,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun pair(qrJson: String) {
         if (_uiState.value.isPairing) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isPairing = true, message = null) }
+            _uiState.update {
+                it.copy(
+                    isPairing = true,
+                    message = null,
+                    errorBanner = null,
+                    connectionTestResult = null
+                )
+            }
             try {
-                val payload = json.decodeFromString<PairingPayload>(qrJson)
+                val payload = json.decodeFromString<PairingPayload>(qrJson.trim())
                 payload.validate()
                 val session = api.pair(payload, "${Build.MANUFACTURER} ${Build.MODEL}")
                 store.save(session)
@@ -56,6 +75,139 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         session = session,
                         isPairing = false,
+                        errorBanner = null,
+                        message = "Połączono bezpiecznie z ${session.host}:${session.port}"
+                    )
+                }
+                refresh()
+                startAutoRefresh()
+            } catch (exception: Exception) {
+                if (exception is CancellationException) throw exception
+                val err = NetworkErrorMessages.pairing(exception)
+                _uiState.update {
+                    it.copy(
+                        isPairing = false,
+                        errorBanner = err
+                    )
+                }
+            }
+        }
+    }
+
+    fun pairManual(host: String, portText: String, token: String, fingerprint: String) {
+        if (_uiState.value.isPairing) return
+        val trimmedHost = host.trim()
+        val parsedPort = portText.trim().toIntOrNull()
+        val trimmedToken = token.trim()
+        val trimmedFingerprint = fingerprint.trim().replace(":", "")
+
+        if (trimmedHost.isBlank()) {
+            _uiState.update { it.copy(errorBanner = "Podaj adres IP komputera (np. 192.168.1.25).") }
+            return
+        }
+        if (parsedPort == null || parsedPort !in 1024..65535) {
+            _uiState.update { it.copy(errorBanner = "Port musi być liczbą z zakresu 1024–65535 (domyślnie 8443).") }
+            return
+        }
+        if (trimmedToken.length < 32) {
+            _uiState.update { it.copy(errorBanner = "Wpisz poprawny token parowania z aplikacji PC (min. 32 znaki).") }
+            return
+        }
+
+        if (trimmedFingerprint.isNotEmpty()) {
+            val payload = PairingPayload(
+                version = 1,
+                app = "HomelabControlCenter",
+                host = trimmedHost,
+                port = parsedPort,
+                tls = true,
+                token = trimmedToken,
+                fingerprint = trimmedFingerprint
+            )
+            viewModelScope.launch {
+                _uiState.update { it.copy(isPairing = true, errorBanner = null, message = null) }
+                try {
+                    val session = api.pair(payload, "${Build.MANUFACTURER} ${Build.MODEL}")
+                    store.save(session)
+                    _uiState.update {
+                        it.copy(
+                            session = session,
+                            isPairing = false,
+                            errorBanner = null,
+                            message = "Połączono bezpiecznie z ${session.host}:${session.port}"
+                        )
+                    }
+                    refresh()
+                    startAutoRefresh()
+                } catch (exception: Exception) {
+                    if (exception is CancellationException) throw exception
+                    _uiState.update {
+                        it.copy(
+                            isPairing = false,
+                            errorBanner = NetworkErrorMessages.pairing(exception)
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isPairing = true, errorBanner = null, message = null) }
+            try {
+                val probe = api.probeServer(trimmedHost, parsedPort)
+                _uiState.update {
+                    it.copy(
+                        isPairing = false,
+                        pendingManualPair = PendingManualPair(
+                            host = probe.host,
+                            port = probe.port,
+                            token = trimmedToken,
+                            fingerprint = probe.fingerprint,
+                            serverVersion = probe.version
+                        )
+                    )
+                }
+            } catch (exception: Exception) {
+                if (exception is CancellationException) throw exception
+                _uiState.update {
+                    it.copy(
+                        isPairing = false,
+                        errorBanner = NetworkErrorMessages.pairing(exception)
+                    )
+                }
+            }
+        }
+    }
+
+    fun confirmPendingManualPair() {
+        val pending = _uiState.value.pendingManualPair ?: return
+        if (_uiState.value.isPairing) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isPairing = true,
+                    pendingManualPair = null,
+                    errorBanner = null
+                )
+            }
+            try {
+                val payload = PairingPayload(
+                    version = 1,
+                    app = "HomelabControlCenter",
+                    host = pending.host,
+                    port = pending.port,
+                    tls = true,
+                    token = pending.token,
+                    fingerprint = pending.fingerprint
+                )
+                val session = api.pair(payload, "${Build.MANUFACTURER} ${Build.MODEL}")
+                store.save(session)
+                _uiState.update {
+                    it.copy(
+                        session = session,
+                        isPairing = false,
+                        errorBanner = null,
                         message = "Połączono bezpiecznie z ${session.host}:${session.port}"
                     )
                 }
@@ -66,7 +218,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isPairing = false,
-                        message = NetworkErrorMessages.pairing(exception)
+                        errorBanner = NetworkErrorMessages.pairing(exception)
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelPendingManualPair() {
+        _uiState.update { it.copy(pendingManualPair = null) }
+    }
+
+    fun testManualConnection(host: String, portText: String, fingerprint: String) {
+        if (_uiState.value.isTestingConnection) return
+        val trimmedHost = host.trim()
+        val parsedPort = portText.trim().toIntOrNull()
+        val trimmedFingerprint = fingerprint.trim().replace(":", "")
+
+        if (trimmedHost.isBlank()) {
+            _uiState.update { it.copy(errorBanner = "Podaj adres IP komputera.") }
+            return
+        }
+        if (parsedPort == null || parsedPort !in 1024..65535) {
+            _uiState.update { it.copy(errorBanner = "Port musi być z zakresu 1024–65535.") }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isTestingConnection = true,
+                    connectionTestResult = null,
+                    errorBanner = null
+                )
+            }
+            try {
+                val probe = api.testConnection(trimmedHost, parsedPort, trimmedFingerprint.ifEmpty { null })
+                _uiState.update {
+                    it.copy(
+                        isTestingConnection = false,
+                        connectionTestResult = "Połączono z ${probe.app} v${probe.version} (${probe.host}:${probe.port})\nSHA-256: ${probe.fingerprint}"
+                    )
+                }
+            } catch (exception: Exception) {
+                if (exception is CancellationException) throw exception
+                _uiState.update {
+                    it.copy(
+                        isTestingConnection = false,
+                        errorBanner = NetworkErrorMessages.pairing(exception)
                     )
                 }
             }
@@ -99,7 +298,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     MainUiState(
                         autoRefreshSeconds = it.autoRefreshSeconds,
-                        message = "Urządzenie zostało unieważnione. Zeskanuj nowy kod."
+                        errorBanner = "Urządzenie zostało unieważnione. Zeskanuj nowy kod QR."
                     )
                 }
                 autoRefreshJob?.cancel()
@@ -112,21 +311,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         hosts = hostsResult.getOrDefault(emptyList()),
                         services = servicesResult.getOrDefault(emptyList()),
                         isRefreshing = false,
+                        errorBanner = null,
                         lastRefreshLabel = "Zaktualizowano teraz"
                     )
                 }
             } else {
                 val failedParts = buildList {
-                    if (hostsEx != null) add("hosts: ${NetworkErrorMessages.refresh(hostsEx)}")
-                    if (servicesEx != null) add("services: ${NetworkErrorMessages.refresh(servicesEx)}")
+                    if (hostsEx != null) add("Hosty: ${NetworkErrorMessages.refresh(hostsEx)}")
+                    if (servicesEx != null) add("Usługi: ${NetworkErrorMessages.refresh(servicesEx)}")
                 }
+                val errMsg = failedParts.joinToString("\n")
                 _uiState.update {
                     it.copy(
                         hosts = hostsResult.getOrNull() ?: it.hosts,
                         services = servicesResult.getOrNull() ?: it.services,
                         isRefreshing = false,
-                        lastRefreshLabel = "Błąd odświeżania",
-                        message = failedParts.joinToString(" | ")
+                        lastRefreshLabel = "Błąd połączenia",
+                        errorBanner = errMsg
                     )
                 }
             }
@@ -144,6 +345,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun consumeMessage() {
         _uiState.update { it.copy(message = null) }
+    }
+
+    fun dismissError() {
+        _uiState.update { it.copy(errorBanner = null) }
     }
 
     fun disconnect() {
