@@ -2,6 +2,7 @@ package ovh.devlabstudy.homelabmobile
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -11,6 +12,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -106,6 +109,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+        }
         enableEdgeToEdge()
         setContent {
             HomelabTheme {
@@ -203,54 +209,57 @@ private fun HomelabApp(viewModel: MainViewModel) {
         AnimatedContent(
             targetState = screen,
             transitionSpec = {
-                fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(150))
+                (fadeIn(animationSpec = tween(150)) togetherWith fadeOut(animationSpec = tween(120)))
+                    .using(SizeTransform(clip = false) { _, _ -> snap() })
             },
             label = "screen-transition",
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
         ) { target ->
-            when (target) {
-                AppScreen.Pair -> PairScreen(
-                    state = state,
-                    onScan = { scanning = true },
-                    onManualPair = viewModel::pairManual,
-                    onTestConnection = viewModel::testManualConnection,
-                    onPasteJson = viewModel::pair,
-                    onDismissError = viewModel::dismissError
-                )
-                AppScreen.Scanner -> ScannerScreen(
-                    onCancel = { scanning = false },
-                    onQr = {
-                        scanning = false
-                        viewModel.pair(it)
-                    }
-                )
-                AppScreen.Dashboard -> DashboardScreen(
-                    state = state,
-                    onRefresh = viewModel::refresh,
-                    onQuery = viewModel::updateQuery,
-                    onAutoRefresh = viewModel::updateAutoRefresh,
-                    onDismissError = viewModel::dismissError,
-                    onSelectHost = viewModel::selectHost,
-                    onDockerAction = viewModel::runDockerAction
-                )
-                AppScreen.HostDetails -> state.selectedHost?.let { host ->
-                    HostDetailsScreen(
-                        host = host,
+            Box(modifier = Modifier.fillMaxSize()) {
+                when (target) {
+                    AppScreen.Pair -> PairScreen(
                         state = state,
-                        onBack = viewModel::clearSelectedHost,
-                        onRefresh = viewModel::refresh,
-                        onRunCommand = viewModel::runHostCommand,
-                        onClearTerminal = viewModel::clearTerminal,
-                        onWakeOnLan = viewModel::sendWakeOnLan,
-                        onSaveHostDetails = { name, address, mac, notes ->
-                            viewModel.updateHostDetails(host.effectiveId, name, address, mac, notes)
-                        },
-                        initialNotes = viewModel.getHostOverrideNotes(host.effectiveId),
-                        knownHosts = state.hosts,
+                        onScan = { scanning = true },
+                        onManualPair = viewModel::pairManual,
+                        onTestConnection = viewModel::testManualConnection,
+                        onPasteJson = viewModel::pair,
                         onDismissError = viewModel::dismissError
                     )
+                    AppScreen.Scanner -> ScannerScreen(
+                        onCancel = { scanning = false },
+                        onQr = {
+                            scanning = false
+                            viewModel.pair(it)
+                        }
+                    )
+                    AppScreen.Dashboard -> DashboardScreen(
+                        state = state,
+                        onRefresh = viewModel::refresh,
+                        onQuery = viewModel::updateQuery,
+                        onAutoRefresh = viewModel::updateAutoRefresh,
+                        onDismissError = viewModel::dismissError,
+                        onSelectHost = viewModel::selectHost,
+                        onDockerAction = viewModel::runDockerAction
+                    )
+                    AppScreen.HostDetails -> state.selectedHost?.let { host ->
+                        HostDetailsScreen(
+                            host = host,
+                            state = state,
+                            onBack = viewModel::clearSelectedHost,
+                            onRefresh = viewModel::refresh,
+                            onRunCommand = viewModel::runHostCommand,
+                            onClearTerminal = viewModel::clearTerminal,
+                            onWakeOnLan = viewModel::sendWakeOnLan,
+                            onSaveHostDetails = { name, address, mac, notes ->
+                                viewModel.updateHostDetails(host.effectiveId, name, address, mac, notes)
+                            },
+                            initialNotes = viewModel.getHostOverrideNotes(host.effectiveId),
+                            knownHosts = state.hosts,
+                            onDismissError = viewModel::dismissError
+                        )
+                    }
                 }
             }
         }
@@ -721,36 +730,41 @@ private fun DashboardScreen(
 
         AnimatedContent(
             targetState = selectedTab,
-            transitionSpec = { fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(150)) },
+            transitionSpec = {
+                (fadeIn(animationSpec = tween(150)) togetherWith fadeOut(animationSpec = tween(120)))
+                    .using(SizeTransform(clip = false) { _, _ -> snap() })
+            },
             label = "list-transition",
             modifier = Modifier.fillMaxSize()
         ) { tab ->
-            when (tab) {
-                0 -> StatusList(
-                    items = filteredHosts,
-                    emptyText = "Brak hostów dla aktywnego filtra.",
-                    itemContent = { HostCard(it, onClick = { onSelectHost(it) }) }
-                )
-                1 -> StatusList(
-                    items = filteredServices,
-                    emptyText = "Brak usług dla aktywnego filtra.",
-                    itemContent = { ServiceCard(it) }
-                )
-                else -> StatusList(
-                    items = filteredDocker,
-                    emptyText = if (state.dockerConnected) {
-                        "Brak kontenerów Docker."
-                    } else {
-                        "Orbit API nie jest połączone na komputerze PC."
-                    },
-                    itemContent = {
-                        DockerContainerCard(
-                            container = it,
-                            isLoading = state.dockerActionLoadingId == it.id,
-                            onAction = { action -> onDockerAction(it.id, action) }
-                        )
-                    }
-                )
+            Box(modifier = Modifier.fillMaxSize()) {
+                when (tab) {
+                    0 -> StatusList(
+                        items = filteredHosts,
+                        emptyText = "Brak hostów dla aktywnego filtra.",
+                        itemContent = { HostCard(it, onClick = { onSelectHost(it) }) }
+                    )
+                    1 -> StatusList(
+                        items = filteredServices,
+                        emptyText = "Brak usług dla aktywnego filtra.",
+                        itemContent = { ServiceCard(it) }
+                    )
+                    else -> StatusList(
+                        items = filteredDocker,
+                        emptyText = if (state.dockerConnected) {
+                            "Brak kontenerów Docker."
+                        } else {
+                            "Orbit API nie jest połączone na komputerze PC."
+                        },
+                        itemContent = {
+                            DockerContainerCard(
+                                container = it,
+                                isLoading = state.dockerActionLoadingId == it.id,
+                                onAction = { action -> onDockerAction(it.id, action) }
+                            )
+                        }
+                    )
+                }
             }
         }
     }
