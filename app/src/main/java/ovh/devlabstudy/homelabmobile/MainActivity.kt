@@ -200,9 +200,7 @@ private fun HomelabApp(viewModel: MainViewModel) {
         AnimatedContent(
             targetState = screen,
             transitionSpec = {
-                (slideInHorizontally { it / 8 } + fadeIn()).togetherWith(
-                    slideOutHorizontally { -it / 8 } + fadeOut()
-                )
+                fadeIn().togetherWith(fadeOut())
             },
             label = "screen-transition",
             modifier = Modifier
