@@ -11,10 +11,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -204,7 +203,7 @@ private fun HomelabApp(viewModel: MainViewModel) {
         AnimatedContent(
             targetState = screen,
             transitionSpec = {
-                fadeIn().togetherWith(fadeOut())
+                fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(150))
             },
             label = "screen-transition",
             modifier = Modifier
@@ -722,7 +721,7 @@ private fun DashboardScreen(
 
         AnimatedContent(
             targetState = selectedTab,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            transitionSpec = { fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(150)) },
             label = "list-transition",
             modifier = Modifier.fillMaxSize()
         ) { tab ->
