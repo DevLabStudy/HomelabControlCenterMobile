@@ -445,7 +445,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isSendingWol = true, errorBanner = null) }
             try {
-                val res = api.wakeOnLan(session, host.effectiveId)
+                val res = api.wakeOnLan(session, host.effectiveId, host.macAddress)
                 _uiState.update {
                     it.copy(
                         isSendingWol = false,

@@ -98,6 +98,9 @@ data class ExecResponse(
 )
 
 @Serializable
+data class WolRequest(val macAddress: String? = null)
+
+@Serializable
 data class WolResponse(
     val sent: Boolean = false,
     val macAddress: String = ""

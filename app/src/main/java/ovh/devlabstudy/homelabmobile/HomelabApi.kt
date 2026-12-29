@@ -91,17 +91,25 @@ class HomelabApi(private val json: Json = Json { ignoreUnknownKeys = true }) {
             json.decodeFromString<ExecResponse>(response)
         }
 
-    suspend fun wakeOnLan(session: Session, hostId: String): WolResponse =
+    suspend fun wakeOnLan(session: Session, hostId: String, macAddress: String? = null): WolResponse =
         withContext(Dispatchers.IO) {
             val encodedId = java.net.URLEncoder.encode(hostId, "UTF-8")
+            val trimmedMac = macAddress?.trim()?.takeIf { it.isNotEmpty() }
+            val body = if (trimmedMac != null) {
+                json.encodeToString(WolRequest(trimmedMac)).toRequestBody(jsonMediaType)
+            } else {
+                ByteArray(0).toRequestBody(null)
+            }
+            val builder = Request.Builder()
+                .url(session.baseUrl + "/hosts/$encodedId/wol")
+                .header("Authorization", "Bearer ${session.accessToken}")
+                .header("Accept", "application/json")
+            if (trimmedMac != null) {
+                builder.header("Content-Type", "application/json; charset=utf-8")
+            }
             val response = request(
                 client = pinnedClient(session.fingerprint, retryOnConnectionFailure = false),
-                request = Request.Builder()
-                    .url(session.baseUrl + "/hosts/$encodedId/wol")
-                    .header("Authorization", "Bearer ${session.accessToken}")
-                    .header("Accept", "application/json")
-                    .post(ByteArray(0).toRequestBody(null))
-                    .build()
+                request = builder.post(body).build()
             )
             json.decodeFromString<WolResponse>(response)
         }

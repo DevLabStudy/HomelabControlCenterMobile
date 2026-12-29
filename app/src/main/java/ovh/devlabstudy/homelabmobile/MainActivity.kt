@@ -79,6 +79,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -150,6 +151,9 @@ private fun HomelabApp(viewModel: MainViewModel) {
         topBar = {
             if (screen != AppScreen.Scanner) {
                 CenterAlignedTopAppBar(
+                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    ),
                     navigationIcon = {
                         if (screen == AppScreen.HostDetails) {
                             IconButton(onClick = viewModel::clearSelectedHost) {
@@ -826,14 +830,14 @@ private fun HostDetailsScreen(
                         )
                     }
                     Text(
-                        host.latencyMs?.let { "$it ms" } ?: "--",
+                        formatHostLatency(host),
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.secondary,
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
                 Text(
-                    "Status: ${host.status}" + (host.macAddress?.let { " • MAC: $it" } ?: ""),
+                    "Status: ${host.status}" + (host.macAddress?.takeIf { it.isNotBlank() }?.let { " • MAC: $it" } ?: ""),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -864,7 +868,7 @@ private fun HostDetailsScreen(
                     Icon(Icons.Default.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
                 Spacer(Modifier.width(6.dp))
-                Text(if (host.macAddress.isNullOrBlank()) "Brak MAC" else "Wake-on-LAN")
+                Text(if (host.macAddress.isNullOrBlank()) "Brak MAC" else "Obudź (WoL)")
             }
         }
 
@@ -931,14 +935,14 @@ private fun HostDetailsScreen(
                         .fillMaxWidth()
                         .height(240.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF0B1120))
+                        .background(Color(0xFF07080A))
                         .padding(12.dp)
                 ) {
                     Text(
                         text = state.terminalOutput,
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF38BDF8),
+                        color = Color(0xFF3898B8),
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
@@ -1017,13 +1021,22 @@ private fun <T> StatusList(
     }
 }
 
+private fun formatHostLatency(host: HostStatus): String =
+    if (!host.online || host.latencyMs == null || host.latencyMs < 0) {
+        "—"
+    } else if (host.latencyMs == 0L) {
+        "<1 ms"
+    } else {
+        "${host.latencyMs} ms"
+    }
+
 @Composable
 private fun HostCard(host: HostStatus, onClick: () -> Unit) {
     StatusCard(
         title = host.name,
         subtitle = "${host.address} • ${host.type}",
         status = host.status,
-        latency = host.latencyMs?.let { "$it ms" },
+        latency = formatHostLatency(host),
         online = host.online,
         onClick = onClick
     )
@@ -1212,14 +1225,15 @@ private fun HostEditDialog(
     var address by rememberSaveable(host.effectiveId) { mutableStateOf(host.address) }
     var macAddress by rememberSaveable(host.effectiveId) { mutableStateOf(host.macAddress.orEmpty()) }
     var notes by rememberSaveable(host.effectiveId) { mutableStateOf(initialNotes) }
-    var validationError by remember { mutableStateOf<String?>(null) }
-    var lookupHint by remember { mutableStateOf<String?>(null) }
+    var validationError by rememberSaveable(host.effectiveId) { mutableStateOf<String?>(null) }
+    var lookupHint by rememberSaveable(host.effectiveId) { mutableStateOf<String?>(null) }
     var matchedHosts by remember { mutableStateOf<List<HostStatus>>(emptyList()) }
 
     val macValid = MacAddressUtils.isValidOrEmpty(macAddress)
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
         title = { Text("Edytuj urządzenie") },
         text = {
             Column(
