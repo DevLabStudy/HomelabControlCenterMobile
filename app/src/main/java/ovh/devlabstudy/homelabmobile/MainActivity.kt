@@ -874,7 +874,7 @@ private fun HostDetailsScreen(
             onClick = { showEditDialog = true },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Edytuj urządzenie")
+            Text(if (host.macAddress.isNullOrBlank()) "Dodaj adres MAC (dla Wake-on-LAN)" else "Edytuj urządzenie / MAC")
         }
 
         Card(
