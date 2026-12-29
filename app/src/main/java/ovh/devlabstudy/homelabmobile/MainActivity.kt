@@ -243,6 +243,11 @@ private fun HomelabApp(viewModel: MainViewModel) {
                         onRunCommand = viewModel::runHostCommand,
                         onClearTerminal = viewModel::clearTerminal,
                         onWakeOnLan = viewModel::sendWakeOnLan,
+                        onSaveHostDetails = { name, address, mac, notes ->
+                            viewModel.updateHostDetails(host.effectiveId, name, address, mac, notes)
+                        },
+                        initialNotes = viewModel.getHostOverrideNotes(host.effectiveId),
+                        knownHosts = state.hosts,
                         onDismissError = viewModel::dismissError
                     )
                 }
@@ -759,10 +764,30 @@ private fun HostDetailsScreen(
     onRunCommand: (String) -> Unit,
     onClearTerminal: () -> Unit,
     onWakeOnLan: () -> Unit,
+    onSaveHostDetails: (name: String, address: String, mac: String, notes: String) -> String?,
+    initialNotes: String,
+    knownHosts: List<HostStatus>,
     onDismissError: () -> Unit
 ) {
     var commandInput by rememberSaveable(host.effectiveId) { mutableStateOf("") }
+    var showEditDialog by rememberSaveable(host.effectiveId) { mutableStateOf(false) }
     val quickCommands = listOf("uptime", "df -h", "free -m", "docker ps")
+
+    if (showEditDialog) {
+        HostEditDialog(
+            host = host,
+            initialNotes = initialNotes,
+            knownHosts = knownHosts,
+            onDismiss = { showEditDialog = false },
+            onSave = { name, address, mac, notes ->
+                val error = onSaveHostDetails(name, address, mac, notes)
+                if (error == null) {
+                    showEditDialog = false
+                }
+                error
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -843,6 +868,13 @@ private fun HostDetailsScreen(
                 Spacer(Modifier.width(6.dp))
                 Text(if (host.macAddress.isNullOrBlank()) "Brak MAC" else "Wake-on-LAN")
             }
+        }
+
+        OutlinedButton(
+            onClick = { showEditDialog = true },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Edytuj urządzenie")
         }
 
         Card(
@@ -1168,4 +1200,140 @@ private fun StatusCard(
             }
         }
     }
+}
+
+@Composable
+private fun HostEditDialog(
+    host: HostStatus,
+    initialNotes: String,
+    knownHosts: List<HostStatus>,
+    onDismiss: () -> Unit,
+    onSave: (name: String, address: String, mac: String, notes: String) -> String?
+) {
+    var name by rememberSaveable(host.effectiveId) { mutableStateOf(host.name) }
+    var address by rememberSaveable(host.effectiveId) { mutableStateOf(host.address) }
+    var macAddress by rememberSaveable(host.effectiveId) { mutableStateOf(host.macAddress.orEmpty()) }
+    var notes by rememberSaveable(host.effectiveId) { mutableStateOf(initialNotes) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+    var lookupHint by remember { mutableStateOf<String?>(null) }
+    var matchedHosts by remember { mutableStateOf<List<HostStatus>>(emptyList()) }
+
+    val macValid = MacAddressUtils.isValidOrEmpty(macAddress)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edytuj urządzenie") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it; validationError = null },
+                    label = { Text("Nazwa urządzenia") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it; validationError = null },
+                    label = { Text("Adres IP / Hostname") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = macAddress,
+                    onValueChange = {
+                        macAddress = it
+                        validationError = null
+                    },
+                    label = { Text("Adres MAC (opcjonalnie)") },
+                    supportingText = {
+                        Text(
+                            if (macValid) {
+                                "Format: XX:XX:XX:XX:XX:XX lub XX-XX-XX-XX-XX-XX"
+                            } else {
+                                "Nieprawidłowy format MAC (nie mieszaj separatorów : i -)"
+                            }
+                        )
+                    },
+                    isError = !macValid,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = {
+                        val matches = MacAddressUtils.lookupFromHosts(knownHosts, address)
+                        matchedHosts = matches
+                        when {
+                            matches.isEmpty() -> {
+                                lookupHint = "Nie znaleziono pasującego MAC w znanych hostach. Wpisz go ręcznie."
+                            }
+                            matches.size == 1 -> {
+                                val foundMac = MacAddressUtils.normalize(matches.first().macAddress)
+                                macAddress = foundMac
+                                lookupHint = "Znaleziono MAC dla ${matches.first().name}: $foundMac"
+                            }
+                            else -> {
+                                lookupHint = "Wybierz hosta z listy poniżej:"
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Wyszukaj MAC w znanych hostach")
+                }
+                if (lookupHint != null) {
+                    Text(
+                        lookupHint!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (matchedHosts.size > 1) {
+                    matchedHosts.forEach { candidate ->
+                        val normalized = MacAddressUtils.normalize(candidate.macAddress)
+                        AssistChip(
+                            onClick = {
+                                macAddress = normalized
+                                lookupHint = "Wybrano MAC z ${candidate.name}: $normalized"
+                            },
+                            label = { Text("${candidate.name} • $normalized") }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Notatki (lokalne)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 3
+                )
+                if (validationError != null) {
+                    Text(
+                        validationError!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val error = onSave(name, address, macAddress, notes)
+                    validationError = error
+                },
+                enabled = macValid
+            ) {
+                Text("Zapisz")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Anuluj")
+            }
+        }
+    )
 }

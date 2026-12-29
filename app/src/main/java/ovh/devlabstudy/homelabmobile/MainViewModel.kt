@@ -1,6 +1,7 @@
 package ovh.devlabstudy.homelabmobile
 
 import android.app.Application
+import android.content.Context
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -13,8 +14,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+data class HostOverride(
+    /** null = brak nadpisania (użyj wartości z serwera), "" = świadomie wyczyszczone przez użytkownika. */
+    val name: String? = null,
+    val address: String? = null,
+    val macAddress: String? = null,
+    val notes: String? = null
+)
 
 data class PendingManualPair(
     val host: String,
@@ -49,8 +61,10 @@ data class MainUiState(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val store = SecureSessionStore(application)
+    private val overridePrefs = application.getSharedPreferences("homelab_host_overrides", Context.MODE_PRIVATE)
     private val api = HomelabApi()
     private val json = Json { ignoreUnknownKeys = true }
+    private val hostOverrides: MutableMap<String, HostOverride> = loadHostOverrides()
     private val _uiState = MutableStateFlow(MainUiState(session = store.load()))
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
     private var autoRefreshJob: Job? = null
@@ -316,7 +330,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            val newHosts = hostsResult.getOrNull() ?: _uiState.value.hosts
+            val rawHosts = hostsResult.getOrNull() ?: _uiState.value.hosts
+            val newHosts = applyHostOverrides(rawHosts)
             val updatedSelectedHost = _uiState.value.selectedHost?.let { current ->
                 newHosts.firstOrNull { it.effectiveId == current.effectiveId } ?: current
             }
@@ -476,6 +491,94 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    fun getHostOverrideNotes(hostId: String): String =
+        hostOverrides[hostId]?.notes.orEmpty()
+
+    fun updateHostDetails(
+        hostId: String,
+        name: String,
+        address: String,
+        macAddress: String,
+        notes: String
+    ): String? {
+        val trimmedName = name.trim()
+        val trimmedAddress = address.trim()
+        val rawMac = macAddress.trim()
+
+        if (trimmedName.isEmpty() || trimmedAddress.isEmpty()) {
+            return "Nazwa i adres IP/hostname nie mogą być puste."
+        }
+        if (!MacAddressUtils.isValidOrEmpty(rawMac)) {
+            return "Nieprawidłowy format MAC. Użyj XX:XX:XX:XX:XX:XX lub XX-XX-XX-XX-XX-XX (bez mieszania separatorów)."
+        }
+
+        // Preserve "" as an explicit clear so applyHostOverrides does not revert to the server value.
+        val normalizedMac = if (rawMac.isEmpty()) "" else MacAddressUtils.normalize(rawMac)
+        val override = HostOverride(
+            name = trimmedName,
+            address = trimmedAddress,
+            macAddress = normalizedMac,
+            notes = notes.trim()
+        )
+        hostOverrides[hostId] = override
+        saveHostOverrides()
+
+        _uiState.update { state ->
+            val updatedHosts = state.hosts.map { host ->
+                if (host.effectiveId == hostId) {
+                    host.copy(
+                        name = trimmedName,
+                        address = trimmedAddress,
+                        macAddress = normalizedMac
+                    )
+                } else {
+                    host
+                }
+            }
+            val updatedSelected = state.selectedHost?.let { sel ->
+                if (sel.effectiveId == hostId) {
+                    sel.copy(
+                        name = trimmedName,
+                        address = trimmedAddress,
+                        macAddress = normalizedMac
+                    )
+                } else {
+                    sel
+                }
+            }
+            state.copy(
+                hosts = updatedHosts,
+                selectedHost = updatedSelected,
+                message = "Zapisano lokalne zmiany urządzenia."
+            )
+        }
+        return null
+    }
+
+    private fun applyHostOverrides(hosts: List<HostStatus>): List<HostStatus> {
+        if (hostOverrides.isEmpty()) return hosts
+        return hosts.map { host ->
+            val ov = hostOverrides[host.effectiveId] ?: return@map host
+            host.copy(
+                name = ov.name ?: host.name,
+                address = ov.address ?: host.address,
+                macAddress = ov.macAddress ?: host.macAddress
+            )
+        }
+    }
+
+    private fun loadHostOverrides(): MutableMap<String, HostOverride> {
+        val raw = overridePrefs.getString("overrides_json", null) ?: return mutableMapOf()
+        return runCatching {
+            json.decodeFromString<Map<String, HostOverride>>(raw).toMutableMap()
+        }.getOrDefault(mutableMapOf())
+    }
+
+    private fun saveHostOverrides() {
+        val encoded = runCatching { json.encodeToString(hostOverrides.toMap()) }.getOrNull() ?: return
+        overridePrefs.edit().putString("overrides_json", encoded).apply()
     }
 
     fun updateQuery(value: String) {
